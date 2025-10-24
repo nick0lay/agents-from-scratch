@@ -1,0 +1,321 @@
+---
+globs: notebooks/*.ipynb
+description: Guidelines for working with Jupyter notebooks in this repository
+---
+
+# Notebook Development Guide
+
+## Notebook Structure
+
+Each notebook follows this structure:
+
+1. **Overview** - Explain what the notebook demonstrates
+2. **Setup** - Imports and environment configuration
+3. **Core Concepts** - Explain key concepts with code examples
+4. **Implementation** - Build the feature step-by-step
+5. **Testing** - Run examples and verify functionality
+6. **Visualization** - Show LangGraph Studio screenshots or diagrams
+7. **Summary** - Key takeaways and next steps
+
+## Notebook Organization
+
+The repository has 5 primary notebooks:
+
+### [langgraph_101.ipynb](mdc:notebooks/langgraph_101.ipynb)
+
+**Purpose**: Introduction to LangGraph basics
+
+**Topics Covered**:
+
+-   Chat models and tool calling
+-   Agents vs workflows
+-   LangGraph nodes, edges, and state
+-   Memory and checkpointing
+-   LangGraph Studio basics
+
+### [agent.ipynb](mdc:notebooks/agent.ipynb)
+
+**Purpose**: Build the core email assistant
+
+**Topics Covered**:
+
+-   Email triage with structured outputs
+-   Agent-based response with tools
+-   Two-stage architecture (triage → agent)
+-   Tool implementation (email and calendar)
+-   Graph compilation and execution
+
+**Corresponding Code**: [src/email_assistant/email_assistant.py](mdc:src/email_assistant/email_assistant.py)
+
+### [evaluation.ipynb](mdc:notebooks/evaluation.ipynb)
+
+**Purpose**: Test and evaluate agent performance
+
+**Topics Covered**:
+
+-   Creating test datasets
+-   LangSmith evaluation API
+-   LLM-as-a-judge patterns
+-   Tool usage evaluation
+-   Triage decision evaluation
+-   Result visualization
+
+**Corresponding Code**: [src/email_assistant/eval/](mdc:src/email_assistant/eval)
+
+### [hitl.ipynb](mdc:notebooks/hitl.ipynb)
+
+**Purpose**: Add human-in-the-loop review
+
+**Topics Covered**:
+
+-   Interrupt mechanisms
+-   Agent Inbox interface
+-   Human approval workflows
+-   Question tool for user input
+-   State updates after review
+
+**Corresponding Code**: [src/email_assistant/email_assistant_hitl.py](mdc:src/email_assistant/email_assistant_hitl.py)
+
+### [memory.ipynb](mdc:notebooks/memory.ipynb)
+
+**Purpose**: Add learning and memory capabilities
+
+**Topics Covered**:
+
+-   LangGraph Store for long-term memory
+-   Learning from user feedback
+-   Memory namespace organization
+-   Preference updates
+-   Memory-guided behavior
+
+**Corresponding Code**: [src/email_assistant/email_assistant_hitl_memory.py](mdc:src/email_assistant/email_assistant_hitl_memory.py)
+
+## Development Practices
+
+### Imports
+
+Start with necessary imports at the top:
+
+```python
+# Standard library
+from typing import Literal
+from datetime import datetime
+
+# Third-party
+from langchain.chat_models import init_chat_model
+from langgraph.graph import StateGraph, START, END
+from dotenv import load_dotenv
+
+# Local - works because package is installed with pip install -e .
+from email_assistant.schemas import State, RouterSchema
+from email_assistant.prompts import agent_system_prompt
+from email_assistant.tools import get_tools
+
+# Load environment
+load_dotenv(".env")
+```
+
+### Environment Setup
+
+Always include environment variable checks:
+
+```python
+import os
+
+# Required API keys
+assert os.getenv("OPENAI_API_KEY"), "OPENAI_API_KEY not set"
+assert os.getenv("LANGSMITH_API_KEY"), "LANGSMITH_API_KEY not set"
+
+# Enable tracing
+os.environ["LANGSMITH_TRACING"] = "true"
+os.environ["LANGSMITH_PROJECT"] = "email-assistant"
+```
+
+### Code Explanation
+
+Use markdown cells to explain code before executing:
+
+```markdown
+## Building the Triage Node
+
+The triage node uses structured output to classify emails into three categories:
+
+-   **ignore**: Not worth responding to
+-   **respond**: Needs a reply
+-   **notify**: Important but no response needed
+
+We'll use a Pydantic schema to ensure consistent classification:
+```
+
+```python
+# Then show the code
+class RouterSchema(BaseModel):
+    reasoning: str
+    classification: Literal["ignore", "respond", "notify"]
+```
+
+### Visualization
+
+Include visualizations where helpful:
+
+```python
+from IPython.display import Image, display
+
+# Show graph structure
+display(Image(graph.get_graph().draw_mermaid_png()))
+```
+
+### Example Execution
+
+Always include runnable examples:
+
+```python
+# Example email
+test_email = {
+    "from": "alice@example.com",
+    "subject": "Meeting request",
+    "body": "Can we meet next Tuesday?"
+}
+
+# Run the graph
+config = {"configurable": {"thread_id": "demo-1"}}
+result = graph.invoke({"email_input": test_email}, config)
+
+# Display results
+print("Classification:", result["classification_decision"])
+print("Response:", result["messages"][-1].content)
+```
+
+### Testing in Notebooks
+
+Include simple tests to verify functionality:
+
+```python
+# Verify expected behavior
+assert result["classification_decision"] == "respond"
+assert "check_calendar_availability" in str(result["messages"])
+print("✓ Test passed")
+```
+
+## Images and Diagrams
+
+Images are stored in [notebooks/img/](mdc:notebooks/img):
+
+```python
+from IPython.display import Image
+Image("img/agent_workflow.png")
+```
+
+Key images to reference:
+
+-   `overview.png` - Full system overview
+-   `agent_workflow.png` - Agent architecture
+-   `studio.png` - LangGraph Studio interface
+-   `eval.png` - Evaluation results
+-   `HITL_flow.png` - Human-in-the-loop flow
+-   `memory-studio.png` - Memory visualization
+
+## LangGraph Studio Integration
+
+Encourage users to visualize graphs in Studio:
+
+```markdown
+## Visualizing in LangGraph Studio
+
+To see this graph in action:
+
+1. Ensure you have LangGraph Studio installed
+2. Open the project in Studio
+3. The graph will automatically be loaded from `email_assistant.py`
+4. You can step through execution and inspect state at each node
+```
+
+## Notebook Testing
+
+Notebooks should be executable end-to-end without errors:
+
+```bash
+# Test notebook execution
+python tests/test_notebooks.py
+```
+
+Ensure:
+
+-   All cells execute in order
+-   No hardcoded paths (use relative paths)
+-   Environment variables are documented
+-   Dependencies are in pyproject.toml
+
+## Markdown Formatting
+
+Use clear headings and structure:
+
+```markdown
+# Notebook Title
+
+Brief description of what this notebook demonstrates.
+
+## Section 1: Setup
+
+Explain what we're setting up.
+
+### Subsection: Environment Variables
+
+Detail about environment configuration.
+
+## Section 2: Implementation
+
+Step-by-step implementation with code and explanation.
+```
+
+## Best Practices
+
+1. **Import from package**: Use `from email_assistant import ...` (requires `pip install -e .`)
+2. **Keep cells focused**: One concept per cell
+3. **Explain before showing**: Markdown explanation, then code
+4. **Show output**: Always display results of important operations
+5. **Link to code**: Reference corresponding files in `src/email_assistant/`
+6. **Progressive complexity**: Build up from simple to complex
+7. **Interactive examples**: Include runnable examples users can modify
+8. **Error handling**: Show how to handle common errors
+9. **Studio integration**: Reference LangGraph Studio where applicable
+10. **Clean outputs**: Clear outputs before committing (or leave instructive outputs)
+
+## Connection to Source Code
+
+Each notebook should clearly reference its corresponding implementation:
+
+```markdown
+## Full Implementation
+
+The complete implementation is available in [src/email_assistant/email_assistant.py](../src/email_assistant/email_assistant.py).
+
+This notebook demonstrates the key concepts, while the source file includes:
+
+-   Complete error handling
+-   Configuration management
+-   Production-ready patterns
+```
+
+## Notebook Execution Tips
+
+For users working through notebooks:
+
+```markdown
+## Prerequisites
+
+Before running this notebook:
+
+1. ✓ Install package: `pip install -e .`
+2. ✓ Set environment variables in `.env`
+3. ✓ Run previous notebooks (if dependencies exist)
+4. ✓ Have LangSmith account for tracing
+
+## Troubleshooting
+
+**Import errors**: Ensure you ran `pip install -e .` from the repo root
+
+**API errors**: Check that API keys are set in `.env`
+
+**Runtime errors**: Review the error trace in LangSmith
+```

@@ -1,0 +1,325 @@
+---
+globs: *.py
+description: Python code style and conventions for this repository
+---
+
+# Python Code Style Guide
+
+## Linting and Formatting
+
+This project uses **Ruff** for linting and formatting. Configuration is in [pyproject.toml](mdc:pyproject.toml).
+
+### Enabled Rules
+
+```toml
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "I",    # isort (import sorting)
+    "D",    # pydocstyle (docstrings)
+    "D401", # First line should be in imperative mood
+    "T201", # print statements
+    "UP",   # pyupgrade
+]
+```
+
+### Ignored Rules
+
+```toml
+ignore = [
+    "UP006",  # Use type instead of Type for annotations
+    "UP007",  # Use X | Y instead of Optional[X]
+    "UP035",  # Deprecated imports
+    "D417",   # Missing argument descriptions
+    "E501",   # Line too long
+]
+```
+
+### Per-File Exceptions
+
+-   **Tests**: No docstring requirements (`D` ignored)
+
+## Docstring Conventions
+
+Use **Google-style docstrings** for all public functions, classes, and methods:
+
+```python
+def triage_email(state: State) -> dict:
+    """Classify an email into ignore, respond, or notify categories.
+
+    Args:
+        state: Current graph state containing email_input and messages.
+
+    Returns:
+        Dictionary with classification_decision field.
+
+    Example:
+        >>> result = triage_email(state)
+        >>> result["classification_decision"]
+        "respond"
+    """
+    # Implementation
+```
+
+## Import Organization
+
+Imports should be organized in this order (enforced by Ruff/isort):
+
+```python
+# 1. Standard library
+from typing import Literal
+from datetime import datetime
+
+# 2. Third-party packages
+from langchain.chat_models import init_chat_model
+from langgraph.graph import StateGraph, START, END
+from pydantic import BaseModel, Field
+
+# 3. Local imports
+from email_assistant.schemas import State, RouterSchema
+from email_assistant.prompts import agent_system_prompt
+from email_assistant.tools import get_tools
+```
+
+## Type Annotations
+
+Use type hints for all function signatures:
+
+```python
+from typing import Literal
+from typing_extensions import TypedDict
+
+def route_decision(state: State) -> Literal["llm_call", END]:
+    """Route based on state."""
+    pass
+
+class EmailData(TypedDict):
+    """Type-safe dictionary for email data."""
+    id: str
+    from_email: str
+    subject: str
+    page_content: str
+```
+
+## Pydantic Models
+
+Use Pydantic for structured data with validation:
+
+```python
+from pydantic import BaseModel, Field
+
+class RouterSchema(BaseModel):
+    """Schema for email classification."""
+
+    reasoning: str = Field(
+        description="Step-by-step reasoning behind the classification."
+    )
+    classification: Literal["ignore", "respond", "notify"] = Field(
+        description="The classification category."
+    )
+```
+
+## Configuration and Environment
+
+### Environment Variables
+
+Use `python-dotenv` to load environment variables:
+
+```python
+from dotenv import load_dotenv
+load_dotenv(".env")
+```
+
+Required environment variables:
+
+-   `OPENAI_API_KEY`
+-   `LANGSMITH_API_KEY`
+-   `LANGSMITH_TRACING`
+-   `LANGSMITH_PROJECT`
+
+### Configuration Class Pattern
+
+Use dataclasses for configuration objects:
+
+```python
+from dataclasses import dataclass
+from typing import Optional
+
+@dataclass(kw_only=True)
+class Configuration:
+    """Configuration for the agent."""
+
+    model_name: str = "openai:gpt-4.1"
+    temperature: float = 0.0
+
+    @classmethod
+    def from_runnable_config(cls, config: Optional[RunnableConfig] = None):
+        """Create from RunnableConfig or environment."""
+        # Implementation
+```
+
+## Naming Conventions
+
+### Functions and Variables
+
+-   **snake_case** for functions, variables, and module names
+-   Descriptive names that indicate purpose
+
+```python
+def triage_email(state: State) -> dict:
+    classification_decision = "respond"
+```
+
+### Classes
+
+-   **PascalCase** for class names
+-   Noun-based names
+
+```python
+class RouterSchema(BaseModel):
+    pass
+
+class EmailData(TypedDict):
+    pass
+```
+
+### Constants
+
+-   **UPPER_SNAKE_CASE** for module-level constants
+
+```python
+AGENT_TOOLS_PROMPT = "You have access to..."
+DEFAULT_MODEL = "openai:gpt-4.1"
+```
+
+## LangGraph-Specific Patterns
+
+### Node Functions
+
+Node functions should:
+
+1. Take `state` as first parameter
+2. Optionally take `config` as keyword-only parameter
+3. Return a dictionary (partial state update)
+
+```python
+def llm_call(state: State) -> dict:
+    """LLM node that returns state update."""
+    return {"messages": [response]}
+
+def node_with_config(state: State, *, config: RunnableConfig) -> dict:
+    """Node that needs access to config/store."""
+    store = config["store"]
+    return {"messages": [response]}
+```
+
+### Routing Functions
+
+Routing functions should:
+
+1. Take `state` as parameter
+2. Return a Literal type (node name or END)
+
+```python
+def route_triage_decision(state: State) -> Literal["llm_call", END]:
+    """Route based on classification."""
+    if state["classification_decision"] == "respond":
+        return "llm_call"
+    return END
+```
+
+## Tool Implementation
+
+Tools should follow LangChain's tool pattern:
+
+```python
+from langchain_core.tools import tool
+
+@tool
+def schedule_meeting(
+    title: str,
+    preferred_day: datetime,
+    duration_minutes: int = 30
+) -> str:
+    """Schedule a meeting on the calendar.
+
+    Args:
+        title: Meeting title
+        preferred_day: Preferred date/time as datetime object
+        duration_minutes: Meeting duration in minutes
+
+    Returns:
+        Confirmation message
+    """
+    # Implementation
+    return f"Meeting '{title}' scheduled for {preferred_day}"
+```
+
+## Error Handling
+
+Be explicit with error handling, especially for external APIs:
+
+```python
+try:
+    result = api_call()
+except SpecificException as e:
+    logger.error(f"Failed to call API: {e}")
+    return {"error": str(e)}
+```
+
+## Prompt Construction
+
+Use f-strings or `.format()` for prompt templates:
+
+```python
+agent_system_prompt = """
+< Role >
+You are an executive assistant.
+</ Role >
+
+< Background >
+{background}
+</ Background >
+"""
+
+# Usage
+prompt = agent_system_prompt.format(
+    background=default_background
+)
+```
+
+## Testing Patterns
+
+### Using Pytest
+
+```python
+import pytest
+
+def test_email_triage():
+    """Test email classification."""
+    result = triage_email(test_state)
+    assert result["classification_decision"] == "respond"
+
+@pytest.fixture
+def sample_email():
+    """Fixture for test email data."""
+    return EmailData(
+        id="test-1",
+        from_email="test@example.com",
+        # ...
+    )
+```
+
+## Print Statements
+
+Avoid `print()` in production code (flagged by Ruff T201). Use:
+
+-   `logger.info()` for logging
+-   Return values for results
+-   Rich console for CLI output
+
+```python
+from rich.console import Console
+console = Console()
+console.print("[bold green]Success![/bold green]")
+```

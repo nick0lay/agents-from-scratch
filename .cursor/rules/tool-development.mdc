@@ -1,0 +1,352 @@
+---
+globs: src/email_assistant/tools/**/*.py
+description: Tool development patterns and conventions
+---
+
+# Tool Development Guide
+
+## Tool Structure
+
+Tools are organized in [src/email_assistant/tools/](mdc:src/email_assistant/tools):
+
+```
+tools/
+├── base.py                    # Base tool interfaces
+├── __init__.py               # Tool getter functions
+├── default/                  # Mock tools for development
+│   ├── email_tools.py
+│   ├── calendar_tools.py
+│   └── prompt_templates.py
+└── gmail/                    # Production Gmail tools
+    ├── gmail_tools.py
+    ├── setup_gmail.py
+    └── README.md
+```
+
+## Tool Definition Pattern
+
+Use the `@tool` decorator from LangChain:
+
+```python
+from langchain_core.tools import tool
+from datetime import datetime
+
+@tool
+def schedule_meeting(
+    title: str,
+    preferred_day: datetime,
+    duration_minutes: int = 30,
+    attendees: list[str] | None = None
+) -> str:
+    """Schedule a meeting on the calendar.
+
+    This tool books a meeting at the specified time with the given duration.
+    It checks for conflicts and returns a confirmation.
+
+    Args:
+        title: The meeting title or subject
+        preferred_day: The preferred date and time as a datetime object
+        duration_minutes: Meeting duration in minutes (default: 30)
+        attendees: Optional list of attendee email addresses
+
+    Returns:
+        A confirmation message with meeting details
+
+    Example:
+        >>> from datetime import datetime
+        >>> schedule_meeting(
+        ...     title="Team Sync",
+        ...     preferred_day=datetime(2025, 1, 15, 14, 0),
+        ...     duration_minutes=30
+        ... )
+        "Meeting 'Team Sync' scheduled for 2025-01-15 14:00:00"
+    """
+    # Implementation
+    return f"Meeting '{title}' scheduled for {preferred_day}"
+```
+
+## Tool Docstring Requirements
+
+The docstring is critical - it becomes the tool's description for the LLM:
+
+1. **First Line**: Clear, concise description of what the tool does
+2. **Details**: Explain when/how to use the tool
+3. **Args**: Document each parameter with type and purpose
+4. **Returns**: Describe the return value format
+5. **Example**: Show typical usage
+
+## Tool Registration
+
+Tools must be registered in [src/email_assistant/tools/**init**.py](mdc:src/email_assistant/tools/__init__.py):
+
+```python
+from langchain_core.tools import BaseTool
+
+def get_tools(use_gmail: bool = False) -> list[BaseTool]:
+    """Get the appropriate tool set.
+
+    Args:
+        use_gmail: If True, return Gmail tools; otherwise return mock tools
+
+    Returns:
+        List of tool instances
+    """
+    if use_gmail:
+        from email_assistant.tools.gmail import get_gmail_tools
+        return get_gmail_tools()
+    else:
+        from email_assistant.tools.default import get_default_tools
+        return get_default_tools()
+
+def get_tools_by_name(tools: list[BaseTool]) -> dict[str, BaseTool]:
+    """Create a mapping of tool names to tool instances.
+
+    Args:
+        tools: List of tool instances
+
+    Returns:
+        Dictionary mapping tool name to tool instance
+    """
+    return {tool.name: tool for tool in tools}
+```
+
+## Mock Tools (Default)
+
+Mock tools simulate real behavior for development/testing:
+
+```python
+# Global state for mock data
+MOCK_CALENDAR = []
+MOCK_SENT_EMAILS = []
+
+@tool
+def check_calendar_availability(
+    preferred_days: list[datetime],
+    duration_minutes: int = 30
+) -> str:
+    """Check calendar availability for proposed meeting times.
+
+    Args:
+        preferred_days: List of potential meeting times
+        duration_minutes: Required meeting duration
+
+    Returns:
+        JSON string with availability for each time slot
+    """
+    results = []
+    for day in preferred_days:
+        # Check against MOCK_CALENDAR
+        available = not any(
+            overlaps(day, duration_minutes, event)
+            for event in MOCK_CALENDAR
+        )
+        results.append({
+            "time": day.isoformat(),
+            "available": available
+        })
+    return json.dumps(results)
+```
+
+## Production Tools (Gmail)
+
+Production tools integrate with real APIs:
+
+```python
+from googleapiclient.discovery import build
+from google.oauth2.credentials import Credentials
+
+@tool
+def send_email_gmail(
+    to: str,
+    subject: str,
+    body: str,
+    thread_id: str | None = None
+) -> str:
+    """Send an email via Gmail API.
+
+    Args:
+        to: Recipient email address
+        subject: Email subject line
+        body: Email body content
+        thread_id: Optional thread ID to reply to existing conversation
+
+    Returns:
+        Confirmation with message ID
+    """
+    # Load credentials
+    creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+    service = build('gmail', 'v1', credentials=creds)
+
+    # Create message
+    message = create_message(to, subject, body)
+    if thread_id:
+        message['threadId'] = thread_id
+
+    # Send
+    result = service.users().messages().send(
+        userId='me',
+        body=message
+    ).execute()
+
+    return f"Email sent successfully. Message ID: {result['id']}"
+```
+
+## Tool Prompt Templates
+
+Define tool-specific prompts in `prompt_templates.py`:
+
+```python
+AGENT_TOOLS_PROMPT = """
+Email Tools:
+- write_email: Draft a response email
+- send_email: Send the drafted email
+
+Calendar Tools:
+- check_calendar_availability: Check available time slots
+- schedule_meeting: Book a meeting at specific time
+
+Workflow Tools:
+- Done: Mark the task as complete
+
+Human Interaction Tools:
+- Question: Ask the user for information you don't have
+"""
+```
+
+## Special Tools
+
+### Done Tool
+
+Signals task completion:
+
+```python
+@tool
+def done() -> str:
+    """Indicate that the task is complete.
+
+    Use this tool when:
+    - Email has been sent
+    - Meeting has been scheduled and confirmed
+    - All required actions are finished
+
+    Returns:
+        Completion confirmation
+    """
+    return "Task marked as complete."
+```
+
+### Question Tool (HITL)
+
+Asks the user for information:
+
+```python
+@tool
+def question_to_human(question: str) -> str:
+    """Ask the user a question when you need more information.
+
+    Use this when:
+    - Email asks a direct question you can't answer
+    - You need user preferences or decisions
+    - Information is missing for completing the task
+
+    Args:
+        question: The specific question to ask the user
+
+    Returns:
+        Placeholder response (actual answer comes via interrupt)
+    """
+    return f"Question posed to user: {question}"
+```
+
+## Tool Interface Consistency
+
+Mock and production tools must have identical interfaces:
+
+```python
+# Mock version
+@tool
+def send_email(to: str, subject: str, body: str) -> str:
+    """Send an email."""
+    MOCK_SENT_EMAILS.append({"to": to, "subject": subject, "body": body})
+    return f"Email sent to {to}"
+
+# Gmail version - SAME signature
+@tool
+def send_email(to: str, subject: str, body: str) -> str:
+    """Send an email."""
+    # Real Gmail API call
+    return f"Email sent to {to} via Gmail"
+```
+
+This allows swapping implementations without changing agent code.
+
+## Tool Testing
+
+Test tools independently:
+
+```python
+def test_calendar_tool():
+    """Test calendar availability checking."""
+    from datetime import datetime
+    from email_assistant.tools.default.calendar_tools import check_calendar_availability
+
+    result = check_calendar_availability.invoke({
+        "preferred_days": [datetime(2025, 1, 15, 14, 0)],
+        "duration_minutes": 30
+    })
+
+    assert "available" in result
+```
+
+## Tool Error Handling
+
+Tools should handle errors gracefully:
+
+```python
+@tool
+def schedule_meeting(title: str, preferred_day: datetime) -> str:
+    """Schedule a meeting."""
+    try:
+        # Check for conflicts
+        if has_conflict(preferred_day):
+            return (
+                f"Cannot schedule '{title}' - "
+                f"conflict detected at {preferred_day}"
+            )
+
+        # Book meeting
+        book_meeting(title, preferred_day)
+        return f"Meeting '{title}' scheduled for {preferred_day}"
+
+    except Exception as e:
+        return f"Error scheduling meeting: {str(e)}"
+```
+
+## Tool Usage in Prompts
+
+Reference tools clearly in system prompts (see [prompts.py](mdc:src/email_assistant/prompts.py)):
+
+```python
+agent_system_prompt = """
+< Tools >
+You have access to the following tools:
+{tools_prompt}
+</ Tools >
+
+< Instructions >
+2. For meeting requests, use check_calendar_availability first
+3. Then use schedule_meeting with a datetime object
+4. Draft a confirmation email with write_email
+5. Use Done when complete
+</ Instructions >
+"""
+```
+
+## Gmail Setup
+
+For Gmail integration, see [src/email_assistant/tools/gmail/README.md](mdc:src/email_assistant/tools/gmail/README.md):
+
+1. Create OAuth credentials in Google Cloud Console
+2. Run `python src/email_assistant/tools/gmail/setup_gmail.py`
+3. Complete OAuth flow to generate `token.json`
+4. Use tools with `get_tools(use_gmail=True)`

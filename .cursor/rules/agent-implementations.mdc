@@ -1,0 +1,383 @@
+---
+globs: src/email_assistant/email_assistant*.py
+description: Patterns and conventions for agent implementation files
+---
+
+# Agent Implementation Patterns
+
+## File Naming Convention
+
+Agent implementations follow this naming pattern:
+
+-   `email_assistant.py` - Base implementation
+-   `email_assistant_hitl.py` - Base + feature (HITL)
+-   `email_assistant_hitl_memory.py` - Base + multiple features
+-   `email_assistant_hitl_memory_gmail.py` - Full production version
+
+## Standard File Structure
+
+Every agent implementation file should follow this structure:
+
+```python
+# 1. Imports
+from typing import Literal
+from langchain.chat_models import init_chat_model
+from langgraph.graph import StateGraph, START, END
+from email_assistant.schemas import State, StateInput, RouterSchema
+from email_assistant.prompts import agent_system_prompt
+from email_assistant.tools import get_tools
+from dotenv import load_dotenv
+
+# 2. Environment Setup
+load_dotenv(".env")
+
+# 3. Tool Setup
+tools = get_tools()  # or get_tools(use_gmail=True)
+tools_by_name = get_tools_by_name(tools)
+
+# 4. LLM Initialization
+llm = init_chat_model("openai:gpt-4.1", temperature=0.0)
+llm_router = llm.with_structured_output(RouterSchema)
+llm_with_tools = llm.bind_tools(tools, tool_choice="any")
+
+# 5. Node Definitions
+def triage_email(state: State):
+    """Classify email into ignore/respond/notify."""
+    pass
+
+def llm_call(state: State):
+    """Agent decides which tool to call."""
+    pass
+
+def tool_node(state: State):
+    """Execute the tool call."""
+    pass
+
+# 6. Routing Functions
+def route_triage_decision(state: State) -> Literal["llm_call", END]:
+    """Route based on classification."""
+    pass
+
+def route_tool_call(state: State) -> Literal["tool_node", END]:
+    """Continue if more tools needed."""
+    pass
+
+# 7. Graph Construction
+graph = StateGraph(State, input=StateInput)
+graph.add_node("triage_email", triage_email)
+graph.add_node("llm_call", llm_call)
+graph.add_node("tool_node", tool_node)
+graph.add_edge(START, "triage_email")
+graph.add_conditional_edges("triage_email", route_triage_decision)
+graph.add_conditional_edges("llm_call", route_tool_call)
+graph.add_edge("tool_node", "llm_call")
+
+# 8. Compilation
+from langgraph.checkpoint.memory import MemorySaver
+checkpointer = MemorySaver()
+graph = graph.compile(checkpointer=checkpointer)
+```
+
+## Two-Stage Architecture
+
+All agents use a two-stage pattern:
+
+### Stage 1: Triage (Workflow)
+
+-   **Purpose**: Classify emails without tool calling
+-   **Method**: Structured output with RouterSchema
+-   **Output**: `classification_decision` field in state
+
+```python
+def triage_email(state: State):
+    """Router node using structured output."""
+
+    # Format the email for triage
+    email_markdown = format_email_markdown(state["email_input"])
+
+    # Get classification
+    result = llm_router.invoke([
+        {"role": "system", "content": triage_system_prompt.format(
+            background=default_background,
+            triage_instructions=default_triage_instructions
+        )},
+        {"role": "user", "content": triage_user_prompt.format(
+            author=state["email_input"]["from_email"],
+            to=state["email_input"]["to_email"],
+            subject=state["email_input"]["subject"],
+            email_thread=email_markdown
+        )}
+    ])
+
+    return {"classification_decision": result.classification}
+```
+
+### Stage 2: Agent (Tool Calling)
+
+-   **Purpose**: Handle the email using tools
+-   **Method**: LLM with bound tools
+-   **Output**: Messages with tool calls/responses
+
+```python
+def llm_call(state: State):
+    """Agent node that calls tools."""
+
+    # Add initial context if no messages yet
+    if not state["messages"]:
+        email_content = format_email_for_agent(state["email_input"])
+        initial_message = {"role": "user", "content": email_content}
+        messages = [initial_message]
+    else:
+        messages = state["messages"]
+
+    # Get tool call decision
+    response = llm_with_tools.invoke(
+        [{"role": "system", "content": agent_system_prompt.format(
+            tools_prompt=AGENT_TOOLS_PROMPT,
+            background=default_background,
+            response_preferences=default_response_preferences,
+            cal_preferences=default_cal_preferences
+        )}] + messages
+    )
+
+    return {"messages": [response]}
+```
+
+## Feature-Specific Patterns
+
+### Basic Agent
+
+[src/email_assistant/email_assistant.py](mdc:src/email_assistant/email_assistant.py)
+
+**Key Features**:
+
+-   Triage → Agent flow
+-   Tool calling (email, calendar)
+-   MemorySaver for checkpointing
+
+### HITL Agent
+
+[src/email_assistant/email_assistant_hitl.py](mdc:src/email_assistant/email_assistant_hitl.py)
+
+**Additional Features**:
+
+-   `interrupt_before=["tool_node"]` for human review
+-   Question tool for asking users
+-   Uses `agent_system_prompt_hitl` with Question tool instructions
+
+```python
+# Add interrupt for human review
+graph = graph.compile(
+    checkpointer=checkpointer,
+    interrupt_before=["tool_node"]
+)
+```
+
+### Memory Agent
+
+[src/email_assistant/email_assistant_hitl_memory.py](mdc:src/email_assistant/email_assistant_hitl_memory.py)
+
+**Additional Features**:
+
+-   LangGraph Store for long-term memory
+-   Memory retrieval in triage and agent nodes
+-   Memory update node after human feedback
+-   Uses `agent_system_prompt_hitl_memory`
+
+```python
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+
+def triage_email(state: State, *, config: RunnableConfig):
+    """Triage with memory retrieval."""
+
+    # Retrieve user's triage preferences
+    memories = config["store"].search(
+        namespace=("user_preferences", user_id),
+        query="email triage rules"
+    )
+
+    # Use memories in prompt
+    triage_instructions = (
+        memories[0].value["triage_instructions"]
+        if memories else default_triage_instructions
+    )
+
+    # Rest of triage logic...
+
+# Compile with store
+graph = graph.compile(
+    checkpointer=checkpointer,
+    store=store,
+    interrupt_before=["tool_node"]
+)
+```
+
+### Gmail Agent
+
+[src/email_assistant/email_assistant_hitl_memory_gmail.py](mdc:src/email_assistant/email_assistant_hitl_memory_gmail.py)
+
+**Key Difference**:
+
+-   Uses Gmail tools instead of mock tools
+-   Otherwise identical to memory agent
+
+```python
+# Use Gmail tools
+from email_assistant.tools import get_tools
+tools = get_tools(use_gmail=True)
+```
+
+## Prompt Selection
+
+Choose the appropriate system prompt based on features:
+
+```python
+# Basic agent
+from email_assistant.prompts import agent_system_prompt
+
+# HITL agent (adds Question tool instructions)
+from email_assistant.prompts import agent_system_prompt_hitl
+
+# Memory agent (currently same as HITL, can add memory-specific instructions)
+from email_assistant.prompts import agent_system_prompt_hitl_memory
+```
+
+## State Management
+
+### Basic State
+
+```python
+class State(MessagesState):
+    email_input: dict
+    classification_decision: Literal["ignore", "respond", "notify"]
+```
+
+### Adding Custom Fields
+
+For additional features, extend the state:
+
+```python
+class State(MessagesState):
+    email_input: dict
+    classification_decision: Literal["ignore", "respond", "notify"]
+    user_feedback: str | None  # For memory updates
+    memory_context: str | None  # Retrieved memories
+```
+
+## Tool Node Implementation
+
+The tool node pattern is consistent across implementations:
+
+```python
+def tool_node(state: State):
+    """Execute tool calls from the last message."""
+
+    last_message = state["messages"][-1]
+    tool_call = last_message.tool_calls[0]
+
+    # Get tool and execute
+    tool = tools_by_name[tool_call["name"]]
+    result = tool.invoke(tool_call["args"])
+
+    # Return tool message
+    return {
+        "messages": [
+            {
+                "role": "tool",
+                "content": str(result),
+                "tool_call_id": tool_call["id"]
+            }
+        ]
+    }
+```
+
+## Routing Logic
+
+### Triage Routing
+
+Route to agent only if response/notify needed:
+
+```python
+def route_triage_decision(state: State) -> Literal["llm_call", END]:
+    """Route based on classification."""
+    if state["classification_decision"] in ["respond", "notify"]:
+        return "llm_call"
+    return END
+```
+
+### Tool Call Routing
+
+Continue if more tool calls needed:
+
+```python
+def route_tool_call(state: State) -> Literal["tool_node", END]:
+    """Continue if more tools to call."""
+    last_message = state["messages"][-1]
+
+    if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+        return "tool_node"
+
+    return END
+```
+
+## Graph Visualization
+
+Each implementation should be visualizable in LangGraph Studio. Ensure:
+
+1. File can be imported independently
+2. Graph is compiled at module level
+3. No blocking operations at import time
+
+## Testing Your Implementation
+
+Each agent implementation should be testable:
+
+```python
+# Quick test
+if __name__ == "__main__":
+    test_email = {
+        "id": "test-1",
+        "from_email": "alice@example.com",
+        "to_email": "lance@langchain.dev",
+        "subject": "Meeting request",
+        "page_content": "Can we meet next Tuesday?",
+        "send_time": "2025-01-15T10:00:00Z"
+    }
+
+    config = {"configurable": {"thread_id": "test-123"}}
+    result = graph.invoke({"email_input": test_email}, config)
+
+    print("Classification:", result["classification_decision"])
+    if result["messages"]:
+        print("Final message:", result["messages"][-1].content)
+```
+
+## Common Patterns
+
+1. **Email Formatting**: Use `format_email_markdown()` for triage, custom format for agent
+2. **Prompt Templates**: Use `.format()` with dynamic preferences
+3. **Tool Choice**: Use `tool_choice="any"` to ensure agent takes action
+4. **Error Handling**: Tools should return error messages, not raise exceptions
+5. **Thread IDs**: Always use thread_id in config for state persistence
+6. **Memory Namespaces**: Use `("user_preferences", user_id)` pattern
+7. **Store Updates**: Update memory only when explicit feedback received
+
+## Migration Between Versions
+
+When upgrading an implementation:
+
+1. Copy the previous version
+2. Add new imports (e.g., Store)
+3. Add new parameters to node functions (e.g., config)
+4. Update prompt selection
+5. Add new nodes if needed (e.g., memory_update)
+6. Update compilation (e.g., add store parameter)
+7. Test thoroughly
+
+Example upgrade from basic → HITL:
+
+-   Add `interrupt_before=["tool_node"]` to compile
+-   Change to `agent_system_prompt_hitl`
+-   Add Question tool to tool set

@@ -1,0 +1,324 @@
+---
+globs: tests/*.py,**/test_*.py
+description: Testing conventions and patterns for this repository
+---
+
+# Testing Conventions
+
+## Test Structure
+
+Tests are located in the `tests/` directory with these key files:
+
+-   **[run_all_tests.py](mdc:tests/run_all_tests.py)** - CLI runner for all agent implementations
+-   **[test_notebooks.py](mdc:tests/test_notebooks.py)** - Automated notebook execution tests
+-   **[test_response.py](mdc:tests/test_response.py)** - Response quality and tool usage tests
+-   **[conftest.py](mdc:tests/conftest.py)** - Shared pytest fixtures and configuration
+
+## Running Tests
+
+### Agent Implementation Tests
+
+```bash
+# Test all implementations (excludes Gmail by default)
+python tests/run_all_tests.py --all
+
+# Test specific implementation
+python tests/run_all_tests.py --implementation email_assistant
+```
+
+Available implementations:
+
+-   `email_assistant` - Basic agent
+-   `email_assistant_hitl` - With human-in-the-loop
+-   `email_assistant_hitl_memory` - With memory
+-   (Gmail implementation excluded from automated tests)
+
+### Notebook Tests
+
+```bash
+# Run notebook tests
+python tests/test_notebooks.py
+
+# Or via pytest
+pytest tests/test_notebooks.py -v
+```
+
+## Test Data
+
+### Email Dataset
+
+Test emails are defined in [src/email_assistant/eval/email_dataset.py](mdc:src/email_assistant/eval/email_dataset.py):
+
+```python
+test_emails = [
+    {
+        "id": "test-1",
+        "from": "alice@example.com",
+        "subject": "Meeting request",
+        "body": "Can we meet next week?",
+        "expected_classification": "respond",
+        "expected_tools": ["check_calendar_availability"]
+    },
+    # More test cases...
+]
+```
+
+## Testing Patterns
+
+### Testing Tool Usage
+
+Verify that the agent calls the correct tools:
+
+```python
+def test_tool_selection():
+    """Verify correct tool is called for email scenario."""
+    config = {"configurable": {"thread_id": f"test-{uuid4()}"}}
+
+    result = graph.invoke(
+        {"email_input": test_email},
+        config
+    )
+
+    # Check tool calls
+    tool_calls = extract_tool_calls(result["messages"])
+    assert "check_calendar_availability" in tool_calls
+```
+
+### Testing Classification
+
+Test email triage decisions:
+
+```python
+def test_triage_classification():
+    """Verify email is classified correctly."""
+    result = triage_email(state_with_email)
+
+    assert result["classification_decision"] == "respond"
+```
+
+### Testing Response Quality
+
+Use LangSmith evaluation for response quality:
+
+```python
+from langsmith import evaluate
+
+def test_response_quality():
+    """Evaluate response quality using LLM-as-a-judge."""
+
+    def run_agent(inputs):
+        return graph.invoke({"email_input": inputs["email"]})
+
+    results = evaluate(
+        run_agent,
+        data=test_dataset,
+        evaluators=[response_quality_evaluator],
+        experiment_prefix="email-assistant-test"
+    )
+
+    assert results["response_quality"].mean() > 0.8
+```
+
+## LangSmith Integration
+
+All tests should integrate with LangSmith for tracing:
+
+```python
+import os
+
+# Set in test setup
+os.environ["LANGSMITH_TRACING"] = "true"
+os.environ["LANGSMITH_PROJECT"] = "email-assistant-tests"
+
+# Results automatically logged to LangSmith
+result = graph.invoke(test_input, config)
+```
+
+### Benefits
+
+1. **Visual Inspection** - See agent traces in LangSmith UI
+2. **Evaluation Metrics** - Track performance over time
+3. **Comparison** - Compare different implementations
+
+## Pytest Fixtures
+
+Define shared test data in [conftest.py](mdc:tests/conftest.py):
+
+```python
+import pytest
+from email_assistant.schemas import EmailData
+
+@pytest.fixture
+def sample_meeting_request():
+    """Sample email requesting a meeting."""
+    return EmailData(
+        id="test-meeting-1",
+        from_email="alice@example.com",
+        subject="Meeting request",
+        page_content="Can we meet next Tuesday at 2pm?",
+        to_email="lance@langchain.dev",
+        send_time="2025-01-15T10:00:00Z"
+    )
+
+@pytest.fixture
+def test_config():
+    """Test configuration with unique thread ID."""
+    return {
+        "configurable": {
+            "thread_id": f"test-{uuid4()}"
+        }
+    }
+```
+
+## Evaluation Patterns
+
+### Dataset-Based Evaluation
+
+See [notebooks/evaluation.ipynb](mdc:notebooks/evaluation.ipynb) for examples:
+
+```python
+from langsmith import evaluate
+from email_assistant.eval.email_dataset import test_emails
+from email_assistant.eval.evaluate_triage import triage_evaluator
+
+# Define prediction function
+def predict_triage(inputs):
+    result = graph.invoke({"email_input": inputs})
+    return {"classification": result["classification_decision"]}
+
+# Run evaluation
+results = evaluate(
+    predict_triage,
+    data=test_emails,
+    evaluators=[triage_evaluator],
+    experiment_prefix="triage-eval"
+)
+```
+
+### Custom Evaluators
+
+Create evaluators for specific criteria:
+
+```python
+from langsmith.schemas import Example, Run
+
+def tool_usage_evaluator(run: Run, example: Example) -> dict:
+    """Check if correct tools were called."""
+    expected_tools = example.outputs.get("expected_tools", [])
+    actual_tools = extract_tool_calls(run.outputs["messages"])
+
+    correct = all(tool in actual_tools for tool in expected_tools)
+
+    return {
+        "key": "tool_usage",
+        "score": 1.0 if correct else 0.0,
+        "comment": f"Expected {expected_tools}, got {actual_tools}"
+    }
+```
+
+## Testing HITL Flows
+
+For human-in-the-loop testing:
+
+```python
+def test_hitl_interrupt():
+    """Verify agent pauses for human review."""
+    config = {"configurable": {"thread_id": f"test-{uuid4()}"}}
+
+    # First invocation should interrupt before tool_node
+    result = graph.invoke({"email_input": test_email}, config)
+
+    # Check interrupt occurred
+    state = graph.get_state(config)
+    assert state.next == ("tool_node",)
+
+    # Resume with approval
+    from langgraph.types import Command
+    result = graph.invoke(Command(resume=None), config)
+
+    # Verify completion
+    assert result["messages"][-1].content is not None
+```
+
+## Testing Memory
+
+For memory-enabled agents:
+
+```python
+def test_memory_persistence():
+    """Verify agent learns from feedback."""
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    graph_with_store = graph.compile(
+        checkpointer=MemorySaver(),
+        store=store
+    )
+
+    # First interaction
+    config = {"configurable": {"thread_id": "user-1"}}
+    graph_with_store.invoke({"email_input": email1}, config)
+
+    # Provide feedback (update memory)
+    # ...
+
+    # Second interaction - should use learned preferences
+    result = graph_with_store.invoke({"email_input": email2}, config)
+
+    # Verify learned behavior
+    assert "preferred_response_style" in result
+```
+
+## Notebook Testing
+
+Notebooks are tested by executing them end-to-end:
+
+```python
+import nbformat
+from nbconvert.preprocessors import ExecutePreprocessor
+
+def test_notebook_execution(notebook_path):
+    """Execute notebook and verify no errors."""
+    with open(notebook_path) as f:
+        nb = nbformat.read(f, as_version=4)
+
+    ep = ExecutePreprocessor(timeout=600, kernel_name="python3")
+
+    try:
+        ep.preprocess(nb, {"metadata": {"path": "./"}})
+    except Exception as e:
+        pytest.fail(f"Notebook execution failed: {e}")
+```
+
+## Test Isolation
+
+-   Use unique thread IDs for each test to avoid state pollution
+-   Use InMemoryStore for memory tests to avoid persistence issues
+-   Clean up any created resources in teardown
+
+```python
+from uuid import uuid4
+
+def test_with_isolation():
+    """Each test gets unique thread ID."""
+    config = {
+        "configurable": {
+            "thread_id": f"test-{uuid4()}"
+        }
+    }
+    # Test implementation
+```
+
+## Continuous Integration
+
+Tests should be runnable in CI environments:
+
+```bash
+# Ensure environment variables are set
+export OPENAI_API_KEY="..."
+export LANGSMITH_API_KEY="..."
+
+# Run all tests
+python tests/run_all_tests.py --all
+pytest tests/test_notebooks.py -v
+```

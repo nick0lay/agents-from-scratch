@@ -1,0 +1,123 @@
+---
+alwaysApply: true
+description: Project structure and architecture guidelines for the agents-from-scratch repository
+---
+
+# Project Architecture Guide
+
+## Overview
+
+This is an educational repository demonstrating how to build LangGraph agents from scratch, culminating in a production-ready email assistant with Gmail integration.
+
+## Project Structure
+
+### Core Implementation (`src/email_assistant/`)
+
+The repository follows a progressive complexity pattern with 5 agent implementations:
+
+1. **[langgraph_101.py](mdc:src/email_assistant/langgraph_101.py)** - Basic LangGraph concepts and patterns
+2. **[email_assistant.py](mdc:src/email_assistant/email_assistant.py)** - Core email triage + agent response
+3. **[email_assistant_hitl.py](mdc:src/email_assistant/email_assistant_hitl.py)** - Adds human-in-the-loop (HITL) review
+4. **[email_assistant_hitl_memory.py](mdc:src/email_assistant/email_assistant_hitl_memory.py)** - Adds persistent memory/learning
+5. **[email_assistant_hitl_memory_gmail.py](mdc:src/email_assistant/email_assistant_hitl_memory_gmail.py)** - Production Gmail integration
+
+### Key Module Files
+
+-   **[schemas.py](mdc:src/email_assistant/schemas.py)** - Pydantic models and TypedDicts for state management
+-   **[prompts.py](mdc:src/email_assistant/prompts.py)** - System prompts for triage, agent, HITL, and memory
+-   **[configuration.py](mdc:src/email_assistant/configuration.py)** - Configuration dataclass for RunnableConfig
+-   **[utils.py](mdc:src/email_assistant/utils.py)** - Helper functions for email parsing and formatting
+
+### Tools Directory (`src/email_assistant/tools/`)
+
+-   **`default/`** - Mock email and calendar tools for development/testing
+    -   [email_tools.py](mdc:src/email_assistant/tools/default/email_tools.py)
+    -   [calendar_tools.py](mdc:src/email_assistant/tools/default/calendar_tools.py)
+    -   [prompt_templates.py](mdc:src/email_assistant/tools/default/prompt_templates.py)
+-   **`gmail/`** - Production Gmail API integration
+    -   [gmail_tools.py](mdc:src/email_assistant/tools/gmail/gmail_tools.py)
+    -   [setup_gmail.py](mdc:src/email_assistant/tools/gmail/setup_gmail.py)
+    -   [README.md](mdc:src/email_assistant/tools/gmail/README.md)
+
+### Notebooks (`notebooks/`)
+
+Each notebook corresponds to a key concept:
+
+-   **langgraph_101.ipynb** - LangGraph basics
+-   **agent.ipynb** - Building the email assistant
+-   **evaluation.ipynb** - Testing and evaluation strategies
+-   **hitl.ipynb** - Human-in-the-loop patterns
+-   **memory.ipynb** - Memory and learning capabilities
+
+### Testing (`tests/`)
+
+-   **[run_all_tests.py](mdc:tests/run_all_tests.py)** - CLI test runner for all agent implementations
+-   **[test_notebooks.py](mdc:tests/test_notebooks.py)** - Automated notebook execution tests
+-   **[test_response.py](mdc:tests/test_response.py)** - Response quality tests
+-   **[conftest.py](mdc:tests/conftest.py)** - Pytest configuration and fixtures
+
+## Agent Architecture Pattern
+
+All agent implementations follow this structure:
+
+1. **State Definition** - Using [schemas.py](mdc:src/email_assistant/schemas.py) classes
+
+    - `State` extends `MessagesState` with custom fields
+    - `StateInput` defines the input interface
+    - `RouterSchema` for structured outputs
+
+2. **Nodes** - Functions that process state
+
+    - `triage_email` - Router that classifies emails (ignore/respond/notify)
+    - `llm_call` - LLM decides whether to call tools
+    - `tool_node` - Executes tool calls
+    - Special HITL nodes for human review
+
+3. **Edges** - Control flow between nodes
+
+    - Conditional routing based on classification
+    - Tool call routing (continue/end)
+
+4. **Compilation** - Creating the executable graph
+    ```python
+    graph = StateGraph(State, input=StateInput)
+    graph = builder.compile(checkpointer=checkpointer)
+    ```
+
+## Progressive Feature Addition
+
+When modifying or extending agents, understand the incremental pattern:
+
+-   **Basic** → Add tools and structured outputs
+-   **HITL** → Add interrupt_before, human review nodes, and Question tool
+-   **Memory** → Add LangGraph Store, memory updates, preference learning
+-   **Gmail** → Swap mock tools for real API tools
+
+## Environment Requirements
+
+-   **Python**: >=3.11 (required for LangGraph compatibility)
+-   **Package Manager**: Prefer `uv` over `pip` for faster installs
+-   **Environment Variables**: See [README.md](mdc:README.md) for required API keys
+    -   OPENAI_API_KEY
+    -   LANGSMITH_API_KEY
+    -   LANGSMITH_TRACING=true
+
+## Import Patterns
+
+The package is installed as `agents_from_scratch` but imported as `email_assistant`:
+
+```python
+from email_assistant.tools import get_tools, get_tools_by_name
+from email_assistant.schemas import State, RouterSchema
+from email_assistant.prompts import agent_system_prompt
+```
+
+## Key Dependencies
+
+See [pyproject.toml](mdc:pyproject.toml) for full list:
+
+-   **langgraph** (>=0.4.2) - Core framework
+-   **langchain** - LLM abstractions
+-   **langchain-openai** - OpenAI integration
+-   **langsmith** - Tracing and evaluation
+-   **google-api-python-client** - Gmail integration

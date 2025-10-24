@@ -1,0 +1,300 @@
+---
+alwaysApply: true
+description: LangGraph-specific patterns and best practices used in this repository
+---
+
+# LangGraph Patterns and Conventions
+
+## State Management
+
+### State Definition Pattern
+
+Always extend `MessagesState` for agent state to get built-in message handling:
+
+```python
+from langgraph.graph import MessagesState
+from typing import Literal
+from typing_extensions import TypedDict
+
+class StateInput(TypedDict):
+    """Input schema for the graph"""
+    email_input: dict
+
+class State(MessagesState):
+    """MessagesState provides the 'messages' key automatically"""
+    email_input: dict
+    classification_decision: Literal["ignore", "respond", "notify"]
+```
+
+### State Updates
+
+Nodes should return dictionaries that merge with existing state:
+
+```python
+def my_node(state: State):
+    """Node returns partial state update"""
+    return {
+        "messages": [new_message],
+        "classification_decision": "respond"
+    }
+```
+
+## Node Patterns
+
+### Router Node (Structured Output)
+
+Use `with_structured_output` for classification/routing decisions:
+
+```python
+from pydantic import BaseModel, Field
+
+class RouterSchema(BaseModel):
+    """Schema for structured LLM output"""
+    reasoning: str = Field(description="Step-by-step reasoning")
+    classification: Literal["ignore", "respond", "notify"]
+
+llm_router = llm.with_structured_output(RouterSchema)
+
+def triage_email(state: State):
+    """Router node using structured output"""
+    result = llm_router.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt}
+    ])
+    return {"classification_decision": result.classification}
+```
+
+### Agent Node (Tool Calling)
+
+Bind tools and enforce tool calling with `tool_choice="any"`:
+
+```python
+llm_with_tools = llm.bind_tools(tools, tool_choice="any")
+
+def llm_call(state: State):
+    """LLM decides which tool to call"""
+    return {
+        "messages": [
+            llm_with_tools.invoke(
+                [{"role": "system", "content": system_prompt}]
+                + state["messages"]
+            )
+        ]
+    }
+```
+
+### Tool Execution Node
+
+Handle tool calls from messages:
+
+```python
+def tool_node(state: State):
+    """Execute the tool call from the last message"""
+    tool_call = state["messages"][-1].tool_calls[0]
+    tool_name = tool_call["name"]
+    tool_args = tool_call["args"]
+
+    # Execute tool
+    result = tools_by_name[tool_name].invoke(tool_args)
+
+    return {
+        "messages": [
+            {"role": "tool", "content": str(result),
+             "tool_call_id": tool_call["id"]}
+        ]
+    }
+```
+
+## Edge Patterns
+
+### Conditional Routing
+
+Use functions that return node names for conditional edges:
+
+```python
+def route_triage_decision(state: State) -> Literal["llm_call", END]:
+    """Route based on classification"""
+    if state["classification_decision"] in ["respond", "notify"]:
+        return "llm_call"
+    return END
+
+# Add to graph
+graph.add_conditional_edges(
+    "triage_email",
+    route_triage_decision
+)
+```
+
+### Tool Call Routing
+
+Check if the last message has tool calls:
+
+```python
+def route_tool_call(state: State) -> Literal["tool_node", END]:
+    """Continue if more tools to call, else end"""
+    last_message = state["messages"][-1]
+    if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+        return "tool_node"
+    return END
+```
+
+## Graph Construction
+
+### Standard Pattern
+
+```python
+from langgraph.graph import StateGraph, START, END
+
+# 1. Create builder with state schema
+graph = StateGraph(State, input=StateInput)
+
+# 2. Add nodes
+graph.add_node("triage_email", triage_email)
+graph.add_node("llm_call", llm_call)
+graph.add_node("tool_node", tool_node)
+
+# 3. Add edges
+graph.add_edge(START, "triage_email")
+graph.add_conditional_edges("triage_email", route_triage_decision)
+graph.add_conditional_edges("llm_call", route_tool_call)
+graph.add_edge("tool_node", "llm_call")  # Loop back to agent
+
+# 4. Compile with checkpointer for persistence
+from langgraph.checkpoint.memory import MemorySaver
+checkpointer = MemorySaver()
+graph = graph.compile(checkpointer=checkpointer)
+```
+
+## Human-in-the-Loop (HITL) Patterns
+
+### Interrupts
+
+Use `interrupt_before` to pause execution before specific nodes:
+
+```python
+graph = graph.compile(
+    checkpointer=checkpointer,
+    interrupt_before=["tool_node"]  # Pause before tool execution
+)
+```
+
+### Resuming After Interrupt
+
+Provide `Command` to update state and resume:
+
+```python
+from langgraph.types import Command
+
+# User approved - resume with no changes
+result = graph.invoke(Command(resume=None), config)
+
+# User edited - resume with updated state
+result = graph.invoke(
+    Command(resume={"messages": [edited_message]}),
+    config
+)
+```
+
+### Question Tool Pattern
+
+Add a tool for asking the user questions:
+
+```python
+def question_to_human(question: str) -> str:
+    """Ask the user a question and wait for response"""
+    return f"Question posed to user: {question}"
+```
+
+This triggers an interrupt, allowing external systems to collect user input.
+
+## Memory Patterns
+
+### LangGraph Store
+
+Use the Store for long-term memory across threads:
+
+```python
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+
+graph = graph.compile(
+    checkpointer=checkpointer,
+    store=store
+)
+```
+
+### Accessing Store in Nodes
+
+Store is available through config:
+
+```python
+def my_node_with_memory(state: State, *, config: RunnableConfig):
+    """Access store from config"""
+    store = config["store"]
+
+    # Read memory
+    memories = store.search(
+        namespace=("user_preferences", "lance"),
+        query="triage preferences"
+    )
+
+    # Write memory
+    store.put(
+        namespace=("user_preferences", "lance"),
+        key="triage_rules",
+        value={"triage_instructions": updated_instructions}
+    )
+```
+
+## Configuration Pattern
+
+Use the Configuration dataclass for environment/runtime config:
+
+```python
+from email_assistant.configuration import Configuration
+
+@dataclass(kw_only=True)
+class Configuration:
+    """Configuration for the agent"""
+
+    @classmethod
+    def from_runnable_config(cls, config: Optional[RunnableConfig] = None):
+        """Extract config from RunnableConfig or environment"""
+        configurable = config.get("configurable", {}) if config else {}
+        # Pull from env vars or configurable
+        return cls(**values)
+```
+
+## Invocation Patterns
+
+### With Thread ID for Persistence
+
+```python
+config = {"configurable": {"thread_id": "user-123"}}
+result = graph.invoke(input_data, config)
+```
+
+### Streaming Updates
+
+```python
+for chunk in graph.stream(input_data, config, stream_mode="values"):
+    print(chunk)
+```
+
+### Getting State
+
+```python
+state = graph.get_state(config)
+print(state.values)  # Current state
+print(state.next)     # Next node(s) to execute
+```
+
+## Common Patterns in This Repo
+
+1. **Two-Stage Architecture**: Triage (workflow/router) → Agent (tool-calling)
+2. **Structured Outputs**: Use Pydantic models for classification/routing
+3. **Tool Choice Enforcement**: Use `tool_choice="any"` to ensure agent takes action
+4. **Interrupt Before Tools**: Allow human review of tool calls before execution
+5. **Memory Updates**: Learn from user feedback via store updates
+6. **Mock vs Real Tools**: Same interface, swappable implementations (default vs gmail)
